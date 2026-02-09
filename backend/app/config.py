@@ -1,3 +1,4 @@
+import os
 from pydantic_settings import BaseSettings
 from functools import lru_cache
 
@@ -16,4 +17,10 @@ class Settings(BaseSettings):
 
 @lru_cache
 def get_settings() -> Settings:
-    return Settings()
+    settings = Settings()
+    # Railway injects env vars at runtime; override pydantic-settings if present
+    for field in settings.model_fields:
+        env_val = os.environ.get(field.upper())
+        if env_val:
+            object.__setattr__(settings, field, env_val)
+    return settings
