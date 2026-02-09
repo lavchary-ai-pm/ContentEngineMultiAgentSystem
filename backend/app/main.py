@@ -51,12 +51,11 @@ async def health_check():
 @app.get("/api/v1/debug/env")
 async def debug_env():
     """Temporary debug endpoint - remove after verifying env vars."""
+    all_env_keys = sorted(os.environ.keys())
     return {
-        "has_anthropic_key_os": bool(os.environ.get("ANTHROPIC_API_KEY")),
-        "anthropic_key_prefix_os": (os.environ.get("ANTHROPIC_API_KEY", "")[:10] + "...") if os.environ.get("ANTHROPIC_API_KEY") else "NOT SET",
-        "has_anthropic_key_config": bool(config.anthropic_api_key),
-        "anthropic_key_prefix_config": (config.anthropic_api_key[:10] + "...") if config.anthropic_api_key else "NOT SET",
-        "allowed_origins_os": os.environ.get("ALLOWED_ORIGINS", "NOT SET"),
-        "allowed_origins_config": config.allowed_origins,
-        "origins_used": origins,
+        "total_env_vars": len(all_env_keys),
+        "env_keys": all_env_keys,
+        "has_anthropic_key": bool(os.environ.get("ANTHROPIC_API_KEY")),
+        "has_allowed_origins": bool(os.environ.get("ALLOWED_ORIGINS")),
+        "railway_vars": {k: v[:20] + "..." for k, v in os.environ.items() if "RAILWAY" in k},
     }
