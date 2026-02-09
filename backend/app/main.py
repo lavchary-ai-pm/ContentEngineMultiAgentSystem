@@ -1,3 +1,4 @@
+import os
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -21,9 +22,14 @@ app = FastAPI(
 
 config = get_settings()
 
+origins = os.environ.get("ALLOWED_ORIGINS", config.allowed_origins).split(",")
+origins = [o.strip() for o in origins]
+if "https://content-engine-multi-agent-system.vercel.app" not in origins:
+    origins.append("https://content-engine-multi-agent-system.vercel.app")
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=config.allowed_origins.split(","),
+    allow_origins=origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
