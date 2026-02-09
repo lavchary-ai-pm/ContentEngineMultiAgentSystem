@@ -20,9 +20,14 @@ class WriterAgent(BaseAgent):
         revision_number: int = 0,
         previous_draft: str = None,
         judge_feedback: str = None,
+        historical_lessons: str = "",
     ) -> dict:
         style_instructions = build_style_instructions(style_settings)
         system_prompt = WRITER_SYSTEM_PROMPT.format(style_instructions=style_instructions)
+
+        # Inject cross-session lessons on initial draft only
+        if revision_number == 0 and historical_lessons:
+            system_prompt += historical_lessons
 
         if revision_number > 0 and previous_draft and judge_feedback:
             system_prompt += WRITER_REVISION_ADDENDUM.format(

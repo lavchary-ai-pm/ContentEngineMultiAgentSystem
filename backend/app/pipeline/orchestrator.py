@@ -2,7 +2,7 @@ import json
 import asyncio
 from datetime import datetime, timezone
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, func
 
 from app.database import async_session
 from app.models.batch import Batch
@@ -39,14 +39,105 @@ CRITERIA_LABELS = {
     "clarity": "Clarity",
 }
 
+MIN_EVALUATIONS = 5  # Need at least this many past evaluations before injecting lessons
+WEAK_THRESHOLD = 6.0  # Only warn about criteria averaging below this
+MAX_LESSONS = 2  # Cap lessons to avoid prompt bloat
+
+CRITERIA_COLUMNS = [
+    "helpfulness", "harmlessness", "honesty",
+    "hook_strength", "voice_match", "engagement_potential", "clarity",
+]
+
+
+async def build_writer_lessons(db: AsyncSession) -> str:
+    """Query past evaluations to find recurring weak criteria.
+
+    Returns a short prompt fragment (2 lessons max, ~40 tokens) warning
+    the Writer about its most common mistakes. Returns empty string if
+    there aren't enough evaluations or no criteria are below threshold.
+    """
+    # Only look at round-0 evaluations (initial drafts reveal natural weaknesses)
+    count_result = await db.execute(
+        select(func.count(Evaluation.id)).where(Evaluation.revision_number == 0)
+    )
+    total = count_result.scalar() or 0
+    if total < MIN_EVALUATIONS:
+        return ""
+
+    # Average each criterion across the last 20 initial-draft evaluations
+    subquery = (
+        select(Evaluation.id)
+        .where(Evaluation.revision_number == 0)
+        .order_by(Evaluation.created_at.desc())
+        .limit(20)
+    ).subquery()
+
+    avg_result = await db.execute(
+        select(
+            func.avg(Evaluation.helpfulness),
+            func.avg(Evaluation.harmlessness),
+            func.avg(Evaluation.honesty),
+            func.avg(Evaluation.hook_strength),
+            func.avg(Evaluation.voice_match),
+            func.avg(Evaluation.engagement_potential),
+            func.avg(Evaluation.clarity),
+        ).where(Evaluation.id.in_(select(subquery.c.id)))
+    )
+    row = avg_result.one()
+
+    # Build list of (criterion, avg_score) for weak criteria
+    weak = []
+    for i, col in enumerate(CRITERIA_COLUMNS):
+        avg = float(row[i]) if row[i] is not None else 7.0
+        if avg < WEAK_THRESHOLD:
+            weak.append((col, round(avg, 1)))
+
+    if not weak:
+        return ""
+
+    # Sort by worst first, cap at MAX_LESSONS
+    weak.sort(key=lambda x: x[1])
+    weak = weak[:MAX_LESSONS]
+
+    # For each weak criterion, grab the most recent reasoning snippet
+    lines = [
+        "\nAVOID THESE RECURRING MISTAKES (from your past drafts):"
+    ]
+    for criterion, avg in weak:
+        label = CRITERIA_LABELS.get(criterion, criterion)
+
+        # Get the most recent score_reasoning for this criterion
+        recent = await db.execute(
+            select(Evaluation.score_reasoning_json)
+            .where(
+                Evaluation.revision_number == 0,
+                Evaluation.score_reasoning_json.isnot(None),
+            )
+            .order_by(Evaluation.created_at.desc())
+            .limit(1)
+        )
+        reasoning_row = recent.scalar()
+        hint = ""
+        if reasoning_row:
+            try:
+                reasoning = json.loads(reasoning_row)
+                raw = reasoning.get(criterion, "")
+                if raw:
+                    # Take the first 150 chars as a concrete example
+                    hint = f' Recent issue: "{raw[:150]}"'
+            except (json.JSONDecodeError, AttributeError):
+                pass
+
+        lines.append(f"- {label} (avg {avg}/10): This is a recurring weak spot.{hint}")
+
+    return "\n".join(lines)
+
 
 def build_focused_feedback(eval_data: dict) -> str:
-    """Build focused revision feedback targeting only the 2 weakest criteria.
+    """Build focused revision feedback targeting the 2 weakest criteria.
 
-    Instead of dumping all feedback at once (which overwhelms Haiku),
-    this extracts the specific scores and reasoning for the 2 lowest-scoring
-    criteria so the Writer can focus on fixing those without breaking
-    what already works.
+    Includes both the Judge's per-criterion reasoning (what went wrong)
+    and the general feedback (actionable fix instructions).
     """
     scores = eval_data.get("scores", {})
     score_reasoning = eval_data.get("score_reasoning", {})
@@ -66,13 +157,16 @@ def build_focused_feedback(eval_data: dict) -> str:
     for i, (criterion, score) in enumerate(weakest, 1):
         label = CRITERIA_LABELS.get(criterion, criterion)
         reasoning = score_reasoning.get(criterion, "")
-        # Truncate reasoning to keep prompt short
-        if len(reasoning) > 300:
-            reasoning = reasoning[:300] + "..."
+        if len(reasoning) > 600:
+            reasoning = reasoning[:600] + "..."
         lines.append(f"Issue {i}: {label} (scored {score}/10)")
         if reasoning:
-            lines.append(f"  Problem: {reasoning}")
+            lines.append(f"  What went wrong: {reasoning}")
         lines.append("")
+
+    # Include the Judge's actionable feedback
+    if general_feedback:
+        lines.append(f"HOW TO FIX: {general_feedback}")
 
     return "\n".join(lines)
 
@@ -374,6 +468,9 @@ async def process_source(
     writer = WriterAgent()
     judge = JudgeAgent()
 
+    # Cross-session learning: warn Writer about recurring weak criteria
+    historical_lessons = await build_writer_lessons(db)
+
     draft_obj = None
     revision_count = 0
     previous_draft_content = None
@@ -394,6 +491,7 @@ async def process_source(
             revision_number=round_num,
             previous_draft=previous_draft_content,
             judge_feedback=judge_feedback,
+            historical_lessons=historical_lessons,
         )
         draft_data = writer_result["draft"]
         await log_agent(db, source.id, batch_id, "writer", writer_result)

@@ -4,6 +4,10 @@ from app.agents.prompts import JUDGE_SYSTEM_PROMPT, build_style_instructions
 
 
 class JudgeAgent(BaseAgent):
+    def __init__(self):
+        super().__init__()
+        self.model = "claude-sonnet-4-5-20250929"
+
     async def run(
         self,
         draft_content: str,
@@ -35,22 +39,20 @@ class JudgeAgent(BaseAgent):
         result = response["result"]
         scores = result.get("scores", {})
 
-        # Calculate overall score if not provided
-        if "overall_score" not in result or result["overall_score"] is None:
-            score_values = [
-                scores.get("helpfulness", 5),
-                scores.get("harmlessness", 5),
-                scores.get("honesty", 5),
-                scores.get("hook_strength", 5),
-                scores.get("voice_match", 5),
-                scores.get("engagement_potential", 5),
-                scores.get("clarity", 5),
-            ]
-            result["overall_score"] = round(sum(score_values) / len(score_values), 1)
+        # Always recalculate overall score from actual criteria scores
+        score_values = [
+            scores.get("helpfulness", 5),
+            scores.get("harmlessness", 5),
+            scores.get("honesty", 5),
+            scores.get("hook_strength", 5),
+            scores.get("voice_match", 5),
+            scores.get("engagement_potential", 5),
+            scores.get("clarity", 5),
+        ]
+        result["overall_score"] = round(sum(score_values) / len(score_values), 1)
 
-        # Set decision based on score if not provided
-        if "decision" not in result:
-            result["decision"] = "APPROVE" if result["overall_score"] >= 7.0 else "REVISE"
+        # Always enforce decision from scores - don't trust LLM decision
+        result["decision"] = "APPROVE" if result["overall_score"] >= 7.0 else "REVISE"
 
         result.setdefault("feedback", "")
         result.setdefault("revision_number", revision_number)
